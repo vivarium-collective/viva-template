@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://vivarium-collective.github.io/viva-template/schemas/study.schema.json",
   "title": "study.yaml (v3/v4)",
-  "description": "Schema for a viva-superpowers study definition (studies/<slug>/study.yaml). Accepts schema_version 3 (legacy: baseline is a non-empty list, observables/variants are top-level) and 4 (current: conditions{baseline,variants,model_settings,expert_inputs} groups them, plus the second-tier narrative fields — report, study_card, biological_summary, literature_anchors, design_pivot_required, conclusion_verdicts, runtime, enforced_params, follow_up_of — that the dnaa investigation evolved). All v4 fields are optional; a v3 spec validates unchanged. New scaffolds should write schema_version: 4 with the narrative-spine fields present (empty or commented) so they prompt the author to fill them in.",
+  "description": "Schema for a viva-superpowers study definition (studies/<slug>/study.yaml). Accepts schema_version 3 (legacy: baseline is a non-empty list, observables/variants are top-level) and 4 (current: conditions{baseline,variants,model_settings,expert_inputs} groups them, plus the second-tier narrative fields — report, study_card, biological_summary, literature_anchors, design_pivot_required, conclusion_verdicts, runtime, enforced_params — that the dnaa investigation evolved). All v4 fields are optional; a v3 spec validates unchanged. New scaffolds should write schema_version: 4 with the narrative-spine fields present (empty or commented) so they prompt the author to fill them in.",
   "type": "object",
   "required": [
     "name"
@@ -1845,11 +1845,6 @@
           "description": "Pass 10B. Optional. Finding id (e.g. `F-03`) on the parent study that motivated this seeded child. Set automatically when `/viva:study seed-from-followup --from-finding <id>` is used. Enables queries like `grep -r 'finding: F-' studies/*/study.yaml` to trace finding-to-followup lineage."
         }
       }
-    },
-    "follow_up_of": {
-      "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9_-]*$",
-      "description": "v4 narrative field. Slug of the study this one is a parallel/cleanup follow-up of (e.g. dnaa-02f follow_up_of: dnaa-02). Distinct from `seeded_from` (which is set automatically by /viva:study seed-from-followup) and from `parent_studies` (which is a DAG dependency). Lets a study explicitly mark itself as a sibling that runs in parallel to resolve an unresolved tension surfaced by the parent."
     },
     "runtime": {
       "type": "object",

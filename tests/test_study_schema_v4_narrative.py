@@ -293,17 +293,6 @@ class TestBiologicalSummary:
         validator.validate(spec)
 
 
-class TestFollowUpOf:
-    def test_slug(self, validator):
-        spec = _base_v4_study() | {"follow_up_of": "dnaa-02-atp-hydrolysis"}
-        validator.validate(spec)
-
-    def test_bad_slug(self, validator):
-        spec = _base_v4_study() | {"follow_up_of": "Has Spaces"}
-        with pytest.raises(jsonschema.ValidationError):
-            validator.validate(spec)
-
-
 class TestFullV4Composition:
     def test_all_v4_fields_together(self, validator):
         """A maximally-populated v4 spec must validate as a whole."""
@@ -334,6 +323,5 @@ class TestFullV4Composition:
                 "biological_validation": {"result": "PASS", "basis": "ok"},
                 "explanatory_gain": {"result": "POSITIVE", "basis": "ok"},
             },
-            "follow_up_of": "parent-study",
         }
         validator.validate(spec)
