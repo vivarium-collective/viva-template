@@ -178,9 +178,15 @@
         }
       }
     },
+    "background": {
+      "type": "string",
+      "description": "Narrative field — multi-paragraph, domain-neutral background: the mechanism and context the investigation models (the 'textbook chapter' summary). Markdown allowed. Replaces the former domain-specific `biological_story` (1:1); new specs should write `background`."
+    },
     "biological_story": {
       "type": "string",
-      "description": "v2 narrative field — multi-paragraph plain-English mechanism narrative. The 'textbook chapter' summary of what the investigation is modeling. Markdown allowed. Distinct from `description` (legacy free-form) and `lead` (the 3-4 sentence intro)."
+      "deprecated": true,
+      "x-replaced-by": "background",
+      "description": "DEPRECATED — renamed to the domain-neutral `background` (1:1); the engine and workbench read `background` and fall back to this during the deprecation window. Kept for back-compat. Was: multi-paragraph plain-English mechanism narrative."
     },
     "lead": {
       "type": "string",
