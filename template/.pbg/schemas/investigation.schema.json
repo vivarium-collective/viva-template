@@ -175,6 +175,16 @@
         "interpretation_ref": {
           "type": "string",
           "description": "Path to a longer interpretation document, when one exists."
+        },
+        "claims": {
+          "type": "array",
+          "description": "Consolidated cited-claim ledger (replaces the top-level `key_claims` and `claims`). Each entry: {id, statement, cites, status}.",
+          "items": { "type": "object", "additionalProperties": true }
+        },
+        "competing_frameworks": {
+          "type": "array",
+          "description": "Alternative interpretive frameworks this investigation adjudicates (consolidated from the top-level `competing_frameworks`). Each entry: {name, relation}.",
+          "items": { "type": "object", "additionalProperties": true }
         }
       }
     },
