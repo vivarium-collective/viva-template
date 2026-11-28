@@ -181,11 +181,6 @@
           "description": "Consolidated cited-claim ledger (replaces the top-level `key_claims` and `claims`). Each entry: {id, statement, cites, status}.",
           "items": { "type": "object", "additionalProperties": true }
         },
-        "hypotheses": {
-          "type": "array",
-          "description": "Competing hypotheses for the investigation (consolidated from the top-level `hypotheses`). Each entry carries a statement, predictions and status.",
-          "items": { "type": "object", "additionalProperties": true }
-        },
         "competing_frameworks": {
           "type": "array",
           "description": "Alternative interpretive frameworks this investigation adjudicates (consolidated from the top-level `competing_frameworks`). Each entry: {name, relation}.",
