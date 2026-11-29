@@ -19,7 +19,14 @@ if [[ ! "$WS_NAME" =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 
 TODAY="$(date -u +%Y-%m-%d)"
-PLUGIN_VERSION="0.4.16"
+# Engine version stamped into workspace.yaml's plugin_version. Derive it from the
+# installed discovery-engine rather than a hardcoded constant that silently drifts
+# (INC-002: this file carried 0.4.16 long after the engine moved on). The engine's
+# scaffolder also reconciles plugin_version post-render, so engine-scaffolded
+# workspaces are correct even when this derivation can't run (standalone template use
+# with no engine installed falls back to an honest 0.0.0+unknown rather than a wrong
+# number).
+PLUGIN_VERSION="$(python3 -c 'import discovery_engine as _d; print(_d.__version__)' 2>/dev/null || echo '0.0.0+unknown')"
 # Python package name for the workspace: hyphens become underscores.
 # viva- workspaces use the viva_ package prefix (matches the repo/ecosystem name).
 PACKAGE_PATH="viva_${WS_NAME//-/_}"
