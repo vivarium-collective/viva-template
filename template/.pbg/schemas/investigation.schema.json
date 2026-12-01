@@ -57,6 +57,8 @@
       "description": "Predicted outcome across the full study sequence."
     },
     "description": {
+      "deprecated": true,
+      "x-replaced-by": "background",
       "type": "string",
       "description": "Markdown narrative: background, mechanism, study sequence, expected outcome. Superseded for new specs by the v2 `biological_story` (multi-paragraph mechanism prose) + `lead` (3-4 sentence intro) fields, which separate the front-of-textbook summary from the in-depth mechanism narrative. Kept for v1 back-compat."
     },

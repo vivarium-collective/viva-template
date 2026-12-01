@@ -273,6 +273,8 @@
       "description": "One-paragraph statement of what happened and what it establishes — the RESULT in the study Overview, supported by `findings`. Supersedes the prose `conclusion` blob for the Overview."
     },
     "objective": {
+      "deprecated": true,
+      "x-replaced-by": "experiment",
       "type": "string",
       "description": "DEPRECATED for new studies — use `experiment` (the study Overview's Test). One-paragraph statement of what this study measures or demonstrates."
     },
@@ -1403,6 +1405,7 @@
       }
     },
     "conclusion_logic": {
+      "deprecated": true,
       "type": "object",
       "description": "Cross-cutting field paired with section 6 (Tests). Explicit if-pass / if-fail mapping; separates implementation success from biological validation.",
       "additionalProperties": true,
@@ -1967,6 +1970,7 @@
       }
     },
     "report": {
+      "deprecated": true,
       "type": "object",
       "description": "v4 narrative field — the executive summary block. Lands at the top of the rendered study page. Lets a reviewer who won't read the YAML or runs.db see the headline verdict, evidence quality, and key numbers in one panel. dnaa-02 example: {title, verdict: failing-bio, confidence: high, evidence_quality: calibrated, objective: '...', conclusion: '...', main_insight: '...', caveat: '...', key_metrics: [{label, value, status}]}.",
       "additionalProperties": true,
@@ -2036,6 +2040,7 @@
       }
     },
     "study_card": {
+      "deprecated": true,
       "type": "object",
       "description": "v4 narrative field — one-paragraph dashboard card. Distinct from `report.objective` (which is multi-sentence). dnaa-02 example: {goal: 'Split DnaA into apo/ATP/ADP...', mechanism: 'New bulk species + a first-order hydrolysis Step', why_before_next: 'dnaa-03 needs to know which nucleotide form...', expected_result: 'DnaA-ATP / total in [0.2, 0.5]', main_expert_question: 'v2ecoli already has a MONOMER0-160_RXN — should we reuse it?'}.",
       "additionalProperties": true,
@@ -2060,6 +2065,7 @@
       }
     },
     "biological_summary": {
+      "deprecated": true,
       "type": "string",
       "description": "v4 narrative field — multi-paragraph plain-English mechanism summary. Distinct from `report.main_insight` (one sentence) and `study_card.mechanism` (one paragraph). This is the 'textbook write-up' a non-modeler would read to understand what the study is about. Markdown allowed."
     },
@@ -2108,6 +2114,7 @@
       ]
     },
     "design_pivot_required": {
+      "deprecated": true,
       "type": "array",
       "description": "v4 narrative field — named open decision points the study has hit, with their candidate paths. Lets an expert see what choices are blocking forward progress instead of guessing from prose. dnaa-02 example: {id: dnaa-02-EQ-04, status: superseded-by-dnaa-02f, question: 'How do we make hydrolysis stick when MONOMER0-4565_RXN re-equilibrates?', alternatives: ['A. Add locked species', 'B. Patch stoichMatrix'], requested_response: 'Expert opinion on (A) vs (B)'}.",
       "items": {
@@ -2149,6 +2156,7 @@
       }
     },
     "conclusion_verdicts": {
+      "deprecated": true,
       "description": "v4 narrative field — three-track verdict block. Distinct from `conclusion_logic` (which is the if-pass/if-fail decision tree). dnaa established three separable dimensions a study can pass/fail on: regression_compatibility (does the code still build/run cleanly?), biological_validation (does it match the literature?), explanatory_gain (did we learn something new?). Each track is {result: PASS|FAIL|MIXED|PENDING, basis: '<why>'}. Lets the dashboard render a 'PASS on regression but MIXED on biology' verdict instead of forcing one boolean.",
       "oneOf": [
         {
