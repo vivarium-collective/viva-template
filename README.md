@@ -128,7 +128,7 @@ plugin's current version; standalone users get whatever was last synced here.
 
 Every workspace is scaffolded with the GitHub Actions workflows under
 `template/.github/workflows/` (`workspace-ci.yml`, `publish-dashboard.yml`,
-`publish-reports.yml`, `build-and-push.yml`). Each generated copy carries a
+`publish-reports.yml`, `build-and-push.yml`, `compose-image.yml`). Each generated copy carries a
 **provenance stamp** — a `# >>> viva-template-provenance >>>` header with the
 sha256 of the source template's canonical content. When a template changes here,
 the generated copies become STALE and the workspace's own CI step *"Check

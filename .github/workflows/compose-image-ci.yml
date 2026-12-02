@@ -1,0 +1,149 @@
+name: compose-image-ci
+
+# The template's compose-api image (template/docker/, template/.github/workflows/compose-image.yml), checked on a
+# workspace rendered from the template, the way a workspace builds it and compose-api runs it:
+#   1. render a workspace (template-init.sh), give its package a process and a composite, and install a Catalog module
+#      as vivarium-workbench's Catalog does, one that registers a type only in its own build_core (tests/fixtures/compose-image);
+#   2. export the composite as vivarium-workbench's "Run remotely" does (the workspace's own `.[dev]`, from PyPI;
+#      address_form="registry", the form compose-api accepts);
+#   3. build docker/compose.Dockerfile as the workspace's compose-image.yml does;
+#   4. run the workspace's docker/check-compose-image.sh on the image, with the exported document: it passes, warns
+#      about the Catalog module's type and nothing else, and notes the cli module (the command line, not a process);
+#   5. check the run's numbers: the workspace's own class ran;
+#   6. tests/test_check_core.py: docker/check_core.py's other cases, on packages really installed (needs uv).
+# The workspace's workflow itself (dispatch, push, attestation) runs in a workspace repository.
+
+on:
+  pull_request:
+    paths:
+      - template/docker/**
+      - template/.github/workflows/compose-image.yml
+      - template/pyproject.toml.j2
+      - template/template-init.sh
+      - tests/fixtures/compose-image/**
+      - tests/test_check_core.py
+      - .github/workflows/compose-image-ci.yml
+  push:
+    branches: [main]
+    paths:
+      - template/docker/**
+      - template/.github/workflows/compose-image.yml
+      - template/pyproject.toml.j2
+      - template/template-init.sh
+      - tests/fixtures/compose-image/**
+      - tests/test_check_core.py
+      - .github/workflows/compose-image-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose-image:
+    runs-on: ubuntu-24.04  # as the workspace workflow: apptainer 1.3.6 needs libfuse3-3
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.12"  # the uv the image builds with (docker/compose.Dockerfile)
+
+      - name: Render a workspace with a process and a composite
+        id: ws
+        run: |
+          set -euo pipefail
+          ws="$RUNNER_TEMP/demo-ws"
+          cp -R template/. "$ws"
+          cd "$ws"
+          printf 'demo-ws\n' | bash template-init.sh
+          mkdir -p viva_demo_ws/composites
+          touch viva_demo_ws/composites/__init__.py
+          cp "$GITHUB_WORKSPACE/tests/fixtures/compose-image/processes.py" viva_demo_ws/processes.py
+          cp "$GITHUB_WORKSPACE/tests/fixtures/compose-image/grow.composite.yaml" viva_demo_ws/composites/
+          # A Catalog module as vivarium-workbench's Catalog installs one: under external/, an editable path dependency in
+          # pyproject.toml ({path = "external/<name>", editable = true}), named in workspace.yaml's imports; then
+          # locked, as workspace CI requires (uv lock --check).
+          mkdir -p external
+          cp -R "$GITHUB_WORKSPACE/tests/fixtures/compose-image/demo-types" external/demo-types
+          uv add --no-workspace --editable --no-sync ./external/demo-types
+          grep -qxF 'demo-types = { path = "external/demo-types", editable = true }' pyproject.toml
+          cat >> workspace.yaml <<'EOF'
+          imports:
+            demo-types:
+              package: demo_types
+              path: external/demo-types
+              mode: reference
+              installed: true
+          EOF
+          git init -q
+          git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qm "demo workspace"
+          echo "dir=$ws" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Export the composite as "Run remotely" does
+        working-directory: ${{ steps.ws.outputs.dir }}
+        run: |
+          set -euo pipefail
+          uv venv -q --python 3.13 .venv
+          uv pip install -q --python .venv/bin/python -e ".[dev]"
+          .venv/bin/python - "$PWD" "$RUNNER_TEMP/grow.pbg" <<'PY'
+          import json
+          import sys
+
+          from vivarium_workbench.lib.pbg_export import export_composite_pbg
+
+          out = export_composite_pbg(sys.argv[1], "viva_demo_ws.composites.grow", sys.argv[2], address_form="registry")
+          address = json.loads(open(out).read())["state"]["grow"]["address"]
+          assert address == "local:viva_demo_ws.processes.DemoGrowth", address
+          print("exported", out, address)
+          PY
+
+      - name: Build (linux/amd64), as compose-image.yml does
+        working-directory: ${{ steps.ws.outputs.dir }}
+        run: |
+          docker build --platform linux/amd64 -f docker/compose.Dockerfile \
+            --build-arg REVISION="${{ steps.ws.outputs.commit }}" \
+            --build-arg SOURCE="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            -t demo-ws-compose:check .
+
+      - uses: eWaterCycle/setup-apptainer@v2
+        with:
+          apptainer-version: 1.3.6
+
+      - name: The workspace's image check, with the exported composite
+        working-directory: ${{ steps.ws.outputs.dir }}
+        run: |
+          set -euo pipefail
+          bash docker/check-compose-image.sh demo-ws-compose:check "${{ steps.ws.outputs.commit }}" "$RUNNER_TEMP/grow.pbg" \
+            | tee "$RUNNER_TEMP/check.log"
+
+      - name: The check warned about the Catalog module's type, and about nothing else
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/check.log"
+          grep -F "::warning::demo-types: demo_types.core.build_core registers types compose-api's runner does not have: ['demo_ratio']" "$log"
+          grep -F 'viva_demo_ws.cli.__main__ is not in the image: it is the command line (demo-ws), not a process module' "$log"
+          test "$(grep -c '::warning::' "$log")" = 1 || { grep '::warning::' "$log"; exit 1; }
+
+      - name: The workspace's own class ran
+        run: |
+          set -euo pipefail
+          exp="$RUNNER_TEMP/experiment"
+          mkdir -p "$exp" && cp "$RUNNER_TEMP/grow.pbg" "$exp/" && chmod -R a+rwX "$exp"
+          docker run --rm --user "$(id -u):$(id -g)" -v "$exp:/experiment" demo-ws-compose:check \
+            run /experiment/grow.pbg -o /experiment/output -n 3
+          python3 - "$exp/output" <<'PY'
+          import json
+          import pathlib
+          import sys
+
+          (results,) = pathlib.Path(sys.argv[1]).glob("results_*.pber")
+          levels = [row["level"] for row in json.loads(results.read_text())["emitter"]]
+          assert levels == [1.0, 2.0, 4.0, 8.0], levels  # DemoGrowth doubles the level each step
+          print("DemoGrowth ran:", levels)
+          PY
+
+      - name: check_core.py's other cases (tests/test_check_core.py)
+        run: uv run --no-project --with pytest --with pyyaml python -m pytest tests/test_check_core.py -v

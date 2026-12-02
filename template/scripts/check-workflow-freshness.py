@@ -78,6 +78,7 @@ UPSTREAM_WORKFLOWS_SUBPATH = "template/.github/workflows"
 # in the workspace but keep their stamp (which still names the ``.j2`` source).
 TEMPLATE_WORKFLOWS = (
     "build-and-push.yml",
+    "compose-image.yml",
     "publish-dashboard.yml",
     "publish-reports.yml",
     "workspace-ci.yml.j2",
