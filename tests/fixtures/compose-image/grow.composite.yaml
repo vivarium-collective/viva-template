@@ -1,0 +1,25 @@
+name: grow
+description: "DemoGrowth doubling one store, emitted: viva-template's compose image check."
+requires:
+  processes: [DemoGrowth, RAMEmitter]
+state:
+  grow:
+    _type: process
+    address: "local:DemoGrowth"
+    config:
+      rate: 2.0
+    inputs:
+      level: ["stores", "level"]
+    outputs:
+      level: ["stores", "level"]
+    interval: 1.0
+  stores:
+    level: 1.0
+  emitter:
+    _type: step
+    address: "local:RAMEmitter"
+    config:
+      emit:
+        level: "float"
+    inputs:
+      level: ["stores", "level"]
