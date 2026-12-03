@@ -36,8 +36,9 @@ PROCESS = """
 CATALOG = "imports:\n  cat:\n    package: cat_pkg\n    path: external/cat\n"
 
 
-def package(root, distribution, files, requires=("bigraph-schema",), extras=None, scripts=None):
-    """A project directory: hatchling, ``files`` under its import package, which also gets an empty __init__.py."""
+def package(root, distribution, files, requires=("bigraph-schema",), extras=None, scripts=None, toml=()):
+    """A project directory: hatchling, ``files`` under its import package, which also gets an empty __init__.py;
+    ``toml``: more lines for pyproject.toml."""
     name = distribution.replace("-", "_")
     lines = [
         "[project]",
@@ -55,6 +56,7 @@ def package(root, distribution, files, requires=("bigraph-schema",), extras=None
         'build-backend = "hatchling.build"',
         "[tool.hatch.build.targets.wheel]",
         f'packages = ["{name}"]',
+        *toml,
     ]
     project = root / distribution
     project.mkdir(parents=True)
@@ -147,6 +149,36 @@ def test_a_class_discovery_does_not_see_fails_the_check(tmp_path, pinned):
     assert code == 1, lines
     missing = "not in the image's process-bigraph core under their dotted names: ['ws_pkg.processes.Doubling']"
     assert lines[-1] == missing, lines
+
+
+def test_a_package_that_does_not_import_fails_the_check(tmp_path, pinned):
+    # Seen on 2026-12-02: spatio-flux's image passed with 0 classes, because its package's import failure (cobra's
+    # libsbml needed a system library the image lacked) was only a warning.
+    ws = workspace(tmp_path, {"__init__.py": "import not_installed_anywhere\n"})
+    code, lines = run(tmp_path, pinned, [ws])
+    assert code == 1, lines
+    prefix = "the image cannot import the workspace's package, so none of its classes is in the core: ws_pkg ("
+    assert lines[-1].startswith(prefix + "ModuleNotFoundError"), lines
+    assert lines[-1].endswith("; add what it imports to pyproject.toml's dependencies)"), lines
+
+
+def test_a_system_library_the_image_lacks_is_named_as_one(tmp_path, pinned):
+    error = "libexpat.so.1: cannot open shared object file: No such file or directory"
+    ws = workspace(tmp_path, {"__init__.py": f"raise ImportError({error!r})\n"})
+    code, lines = run(tmp_path, pinned, [ws])
+    assert code == 1, lines
+    assert lines[-1].endswith(f"ws_pkg (ImportError: {error}; the image lacks a system library: install its Debian "
+                              "package in docker/compose.Dockerfile's final stage)"), lines
+
+
+def test_a_top_level_file_that_is_not_a_module_is_not_a_package(tmp_path, pinned):
+    # viva-biofilm's build puts LICENSE at the top of site-packages, and packages_distributions() lists it.
+    ws = workspace(tmp_path, toml=["[tool.hatch.build.targets.wheel.force-include]", '"LICENSE" = "LICENSE"'])
+    (ws / "LICENSE").write_text("MIT\n")
+    code, lines = run(tmp_path, pinned, [ws])
+    assert code == 0, lines
+    assert warnings(lines) == [], lines
+    assert "no vivarium_workbench; package ws_pkg: 1 Process/Step classes, each in the core" in lines
 
 
 def test_the_workbench_in_the_image_fails_the_check(tmp_path, pinned):
