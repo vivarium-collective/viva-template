@@ -76,6 +76,14 @@ if [ ! -d "$PACKAGE_PATH" ]; then
   mkdir -p "$PACKAGE_PATH"
   cat > "$PACKAGE_PATH/__init__.py" <<EOF
 """$PACKAGE_PATH — workspace Python package."""
+# Importing the composites subpackage (when it exists) runs its modules, so any
+# composite specs defined there register on import of this package. That is how
+# composites written into $PACKAGE_PATH/composites/ are discovered by the runner
+# (which imports this package), matching what NEXT_STEPS.md promises.
+try:
+    from . import composites as _composites  # noqa: F401
+except ModuleNotFoundError:
+    pass
 EOF
   cat > "$PACKAGE_PATH/core.py" <<'EOF'
 """build_core() — the workspace core that composites and tests run against.
@@ -231,7 +239,25 @@ def build_core(core=None):
     _chain_installed_module_cores(core)
     return core
 EOF
-  echo "created $PACKAGE_PATH/{__init__.py,core.py}"
+  mkdir -p "$PACKAGE_PATH/composites"
+  if [ ! -f "$PACKAGE_PATH/composites/__init__.py" ]; then
+    cat > "$PACKAGE_PATH/composites/__init__.py" <<'EOF'
+"""Composite specs for this workspace.
+
+Drop a module in here that defines a composite and it is picked up with no extra
+wiring: importing this subpackage imports every module beside this file, so their
+specs register. The workspace package's ``__init__`` imports this subpackage, so a
+bare ``import <workspace-package>`` (what the run worker does) makes them
+discoverable.
+"""
+import importlib
+import pkgutil
+
+for _m in pkgutil.iter_modules(__path__):
+    importlib.import_module(f"{__name__}.{_m.name}")
+EOF
+  fi
+  echo "created $PACKAGE_PATH/{__init__.py,core.py,composites/__init__.py}"
 fi
 
 # Scaffold the workspace's CLI subpackage if not already present. This is the
