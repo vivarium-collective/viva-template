@@ -428,24 +428,28 @@ EOF
   echo "created $CLI_DIR/{__init__.py,__main__.py}"
 fi
 
-# vivarium-workbench isn't on PyPI yet. Pin it via [tool.uv.sources] to its
-# public git repo. We ALWAYS use the git source — never a committed local path
-# — because a committed path (relative or absolute) breaks `uv pip install` on
-# every other machine: CI, Docker, and collaborators all lack the sibling
-# checkout and hit "Distribution not found at: file:///.../vivarium-workbench".
-# For local dev against a sibling checkout, override with an editable install
-# into your venv instead (no committed local path required):
+# vivarium-workbench is on PyPI, so the scaffolded pyproject depends on it from
+# there (a version floor in pyproject keeps it new enough for the publish CLI and
+# the current ecosystem). We no longer pin it to git by default.
+#
+# To track an unreleased branch instead — e.g. to test workbench main before a
+# release — set VIVARIUM_WORKBENCH_REF to a branch/tag/commit; that adds a
+# [tool.uv.sources] git override. For local dev against a sibling checkout, use an
+# editable install into your venv (no committed local path required):
 #     uv pip install -e ../vivarium-workbench
 # Skip cleanly if pyproject.toml already has a [tool.uv.sources] block
 # (don't clobber user edits).
 VIVARIUM_GIT_URL="https://github.com/vivarium-collective/vivarium-workbench.git"
-VIVARIUM_GIT_REF="${VIVARIUM_WORKBENCH_REF:-main}"
-if [ -f pyproject.toml ] \
+VIVARIUM_GIT_REF="${VIVARIUM_WORKBENCH_REF:-}"
+if [ -n "$VIVARIUM_GIT_REF" ] \
+   && [ -f pyproject.toml ] \
    && ! grep -q '^\[tool\.uv\.sources\]' pyproject.toml \
    && grep -q '"vivarium-workbench\(\[[^]]*\]\)\?"' pyproject.toml; then
   printf '\n[tool.uv.sources]\nvivarium-workbench = { git = "%s", branch = "%s" }\n' \
     "$VIVARIUM_GIT_URL" "$VIVARIUM_GIT_REF" >> pyproject.toml
-  echo "pinned vivarium-workbench to git source: $VIVARIUM_GIT_URL@$VIVARIUM_GIT_REF"
+  echo "pinned vivarium-workbench to git source: $VIVARIUM_GIT_URL@$VIVARIUM_GIT_REF (VIVARIUM_WORKBENCH_REF set)"
+else
+  echo "vivarium-workbench: using the PyPI release (set VIVARIUM_WORKBENCH_REF to pin a git branch)"
 fi
 
 # Lock the dependencies so the bootstrap commit includes uv.lock: every checkout, CI run and remote run
