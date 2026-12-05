@@ -18,20 +18,14 @@ bash scripts/serve.sh   # opens browser at http://localhost:<port>
 - [ ] Lint: `python3 scripts/lint-workspace.py` should print `workspace lint: OK`
 - [ ] Commit + (eventually) push: `git init && git add -A && git commit -m "feat: workspace bootstrap"`
 
-> **If `uv pip install` fails with "vivarium-workbench was not found in
-> the package registry":** vivarium-workbench isn't on PyPI yet. The
-> template's init script ALWAYS pins it to its public git source in
-> `pyproject.toml` (never a committed local path — that would break CI,
-> Docker, and collaborators who lack the sibling checkout):
+> **vivarium-workbench comes from PyPI.** The scaffolded `pyproject.toml`
+> depends on the published `vivarium-workbench` (with a version floor), so a
+> plain `uv sync` / `uv pip install -e ".[dev]"` resolves it — no git pin needed.
 >
-> ```toml
-> [tool.uv.sources]
-> vivarium-workbench = { git = "https://github.com/vivarium-collective/vivarium-workbench.git", branch = "main" }
-> ```
->
-> If that block is missing, add it and re-run `uv pip install -e ".[dev]"`.
-> For local dev against a sibling checkout, override with an editable install
-> into your venv (no committed local path required):
+> To track an unreleased branch instead (e.g. to test workbench `main`), scaffold
+> with `VIVARIUM_WORKBENCH_REF=main`, which adds a `[tool.uv.sources]` git
+> override. For local dev against a sibling checkout, use an editable install into
+> your venv (no committed local path required):
 >
 > ```bash
 > uv pip install -e ../vivarium-workbench

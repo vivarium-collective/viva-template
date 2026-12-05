@@ -8,7 +8,7 @@
 # re-scaffolding, or by copying the current source from
 #   vivarium-collective/viva-template/template/.github/workflows/<template>
 # template: publish-dashboard.yml
-# sha256: a9caa6b4568bdfd3ed3878cec90f0e716e2c13f754b9e16b2166a0be4f807b33
+# sha256: 94406dd2491726579ab88ac3a3e48ecb4adcd236eba6c2339d99d42f14021ada
 # <<< viva-template-provenance <<<
 
 name: Publish read-only workbench
@@ -80,18 +80,8 @@ jobs:
       - name: Install dependencies (incl. vivarium-workbench)
         run: uv sync --extra dev || uv sync
 
-      - name: Ensure the publish CLI is present (latest dashboard main)
-        # uv.lock may pin a vivarium-workbench commit predating the publish CLI;
-        # force current main so `vivarium-workbench-publish` exists.
-        # --refresh-package: setup-uv caches uv's git clone of @main, so without this
-        # uv reuses a STALE cached commit and republishes a pre-merge bundle while
-        # the run stays green. Force a re-fetch of the tip.
-        run: uv pip install --refresh-package vivarium-workbench --reinstall-package vivarium-workbench "vivarium-workbench @ git+https://github.com/vivarium-collective/vivarium-workbench.git@main"
-
       - name: Build read-only workbench snapshot
-        # Run inside the activated venv, NOT `uv run` — `uv run` re-syncs to
-        # uv.lock first, which would undo the ad-hoc vivarium-workbench@main
-        # install above and drop the publish console script (-> exit 127).
+        # Run inside the activated venv so the publish console script is on PATH.
         # base-path / interactive-url are derived from the GitHub repo.
         run: |
           source .venv/bin/activate
