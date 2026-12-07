@@ -32,6 +32,22 @@ bash scripts/serve.sh   # opens browser at http://localhost:<port>
 > uv pip install -e ../vivarium-workbench
 > ```
 
+## Local MCP (optional) — a backup to the hosted connector
+
+This workspace ships a `.mcp.json` declaring a **`viva-local`** MCP server: a
+local, offline stdio server over *this* workspace (`vivarium-workbench mcp`),
+backed by the workbench itself — no compose-api and no internet. It's the backup
+to the hosted **viva-mcp** connector, and the way to drive runs when you're
+offline or working against editable checkouts.
+
+- In Claude Code, enable the `viva-local` server when prompted (or `/mcp`).
+- It exposes `whoami`, `list_catalog`, `run_simulation`, `simulation_status`,
+  `list_simulations`. `run_simulation` runs a **named composite from this
+  workspace's catalog** by its fully-qualified id (`<package>.composites.<name>`).
+- It needs a `vivarium-workbench` that has the `mcp` subcommand; the `.mcp.json`
+  pulls `fastmcp` for you via `uv run --with`. On an older workbench, the server
+  just won't start (harmless) — upgrade to use it.
+
 ## The dashboard tabs
 
 > The dashboard's tab set evolves as the platform grows. The list below
