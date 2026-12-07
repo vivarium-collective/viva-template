@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "viva-local": {
+      "command": "uv",
+      "args": ["run", "--with", "fastmcp>=4.0", "vivarium-workbench", "mcp", "--workspace", "."]
+    }
+  }
+}
