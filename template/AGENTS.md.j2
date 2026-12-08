@@ -20,6 +20,16 @@ lives under `{{ package_path }}/`; investigations live under
 [`NEXT_STEPS.md`](NEXT_STEPS.md) for the workspace's purpose + onboarding
 flow.
 
+## Driving this workspace with Claude
+
+This workspace ships a [`.mcp.json`](.mcp.json) declaring the **`viva-local`**
+MCP connector — a local, offline server over *this* workspace
+(`vivarium-workbench mcp`). Connect it (enable `viva-local` when Claude Code
+prompts, or `/mcp`) and call its **`orient`** tool for the full playbook:
+running a composite, studies & investigations, and the discovery loop. Or serve
+the interactive dashboard with `vivarium-workbench serve --workspace .`. Full
+guide: [Claude Science with vivarium-workbench](https://github.com/vivarium-collective/vivarium-workbench/blob/main/docs/claude-science.md).
+
 ## PR conventions
 
 Two distinct PR types live in any viva-superpowers workspace, and they
