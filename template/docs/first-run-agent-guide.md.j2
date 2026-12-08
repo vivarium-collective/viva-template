@@ -46,6 +46,23 @@
 
 ---
 
+## Driving this workspace with Claude
+
+This workspace ships a [`.mcp.json`](../.mcp.json) declaring the **`viva-local`**
+MCP connector — a local, offline stdio server over *this* workspace
+(`vivarium-workbench mcp`), no compose-api and no internet. Two ways in:
+
+- **Connect `viva-local`** (enable it when Claude Code prompts, or `/mcp`) and
+  call its **`orient`** tool first. `orient` returns the full playbook for this
+  workspace — running a composite, studies & investigations, and the discovery
+  loop — plus every other tool's purpose.
+- **Or serve the dashboard** (§3): `vivarium-workbench serve --workspace .` for
+  the interactive UI.
+
+Full guide: **[Claude Science with vivarium-workbench](https://github.com/vivarium-collective/vivarium-workbench/blob/main/docs/claude-science.md)**.
+
+---
+
 ## 0. Zero-install look (optional)
 
 If the workspace has already published to GitHub Pages, the fastest orientation
