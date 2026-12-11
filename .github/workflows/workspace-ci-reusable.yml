@@ -1,0 +1,252 @@
+name: workspace-ci (reusable)
+
+# REUSABLE workspace CI, called by every scaffolded workspace's thin
+# `.github/workflows/workspace-ci.yml` stub via:
+#
+#   jobs:
+#     ci:
+#       uses: vivarium-collective/viva-template/.github/workflows/workspace-ci-reusable.yml@v1
+#       secrets: inherit
+#       with:
+#         python-version: "3.12"
+#         apt-packages: "libnetcdf-dev"   # only repos with system deps set this
+#
+# This is the propagation fix: the shared CI LOGIC lives here, once. A change
+# here reaches every workspace on the next `v1` tag move — no per-repo re-stamp,
+# no sync PR fan-out, no cross-session merge race. The caller's repo is what
+# `actions/checkout` pulls, so every `scripts/*`, `pyproject.toml`,
+# `workspace.yaml` and test is the CALLER's, exactly as before.
+#
+# Sequence mirrors the old copied workspace-ci.yml:
+#   1. Check out the workspace (no submodules at first; best-effort external/*).
+#   2. Fail fast on a leaked local absolute path.
+#   3. Install any repo-declared system deps (apt/brew) BEFORE the venv install,
+#      so a simulator extension can compile against them. This replaces the old
+#      `# >>> workspace-local >>>` system-dep block with a declarative input.
+#   4. Set up Python (caller's version) + venv + editable install.
+#   5. uv.lock freshness, workspace lint, README checks, workflow-drift (warning),
+#      tests, and the publish render check.
+
+on:
+  workflow_call:
+    inputs:
+      python-version:
+        description: "Python version for CI (from the workspace's requires-python)."
+        type: string
+        default: "3.12"
+      apt-packages:
+        description: "Space-separated apt packages to install before the venv (system deps a simulator needs). Empty for most workspaces."
+        type: string
+        default: ""
+      brew-packages:
+        description: "Space-separated Homebrew packages to install before the venv. Empty for most workspaces."
+        type: string
+        default: ""
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: false
+      # Fail fast if a local absolute path (file:///, /Users/, /home/) was
+      # committed into a dependency/config file — a recurring CI break when a
+      # sibling editable install leaks into pyproject.toml. Only needs the repo,
+      # so it runs right after checkout, before any venv-dependent step.
+      # Guarded on presence: an older workspace scaffolded before this script
+      # existed must skip it, not fail with "No such file or directory" (127).
+      - name: Check for leaked local paths
+        run: |
+          if [ -f scripts/check-no-local-paths.sh ]; then
+            bash scripts/check-no-local-paths.sh
+          else
+            echo "scripts/check-no-local-paths.sh not present — skipping local-path check."
+          fi
+      - name: Init external submodules (best-effort, non-recursive)
+        run: |
+          # Default `git submodule update` is non-recursive — omit --recursive
+          # to avoid descending into a sub-module's submodules (which can have
+          # orphan gitlinks like v2ecoli's .claude/worktrees/*). Failures here
+          # are tolerated — workspace tests don't strictly need every external.
+          git submodule update --init external/ 2>&1 || true
+          echo "--- external/ contents ---"
+          ls -la external/ 2>&1 || true
+      - name: Install system dependencies (repo-declared)
+        # Replaces the old `# >>> workspace-local >>>` apt/brew block. Runs
+        # BEFORE the venv install so a simulator extension can compile/link
+        # against the library. Empty inputs (the common case) are a no-op.
+        env:
+          APT_PACKAGES: ${{ inputs.apt-packages }}
+          BREW_PACKAGES: ${{ inputs.brew-packages }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APT_PACKAGES// /}" ]; then
+            echo "Installing apt packages: $APT_PACKAGES"
+            sudo apt-get update
+            # shellcheck disable=SC2086
+            sudo apt-get install -y $APT_PACKAGES
+          else
+            echo "No apt-packages requested."
+          fi
+          if [ -n "${BREW_PACKAGES// /}" ]; then
+            echo "Installing brew packages: $BREW_PACKAGES"
+            # shellcheck disable=SC2086
+            brew install $BREW_PACKAGES
+          else
+            echo "No brew-packages requested."
+          fi
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "${{ inputs.python-version }}"
+      - name: Install uv
+        run: pip install uv
+      - name: Set up venv and install
+        run: |
+          uv venv .venv
+          source .venv/bin/activate
+          # A scaffolded workspace ships a root pyproject.toml (rendered from
+          # pyproject.toml.j2) with a `dev` extra, so the normal path is the
+          # editable install below. Guard it so a workspace that has diverged
+          # (e.g. no root package yet) still gets the dev tooling and a green
+          # CI run instead of `uv pip install` aborting with
+          # "does not appear to be a Python project".
+          if [ -f pyproject.toml ] || [ -f setup.py ]; then
+            uv pip install -e ".[dev]"
+          else
+            echo "No root pyproject.toml/setup.py found — installing dev tooling only."
+            uv pip install pytest
+          fi
+      - name: Check uv.lock is committed and current
+        # A committed uv.lock is what makes a workspace reproducible: every checkout, CI run and remote
+        # run (the workbench forwards the lock's framework pins to the backend) gets the same versions.
+        # Present -> it must match pyproject.toml (`uv lock --check` fails on a stale lock; refresh with
+        # `uv lock` and commit). Absent -> a warning, so a workspace scaffolded before this check keeps a
+        # green CI until it commits one (`uv lock`, then commit uv.lock).
+        run: |
+          if [ ! -f pyproject.toml ]; then
+            echo "No pyproject.toml — no lock to check."
+          elif [ -f uv.lock ]; then
+            uv lock --check
+          else
+            echo "::warning title=No committed uv.lock::This workspace has no committed uv.lock, so its dependency versions are not reproducible. Run 'uv lock' and commit uv.lock."
+          fi
+      - name: Lint workspace
+        run: |
+          source .venv/bin/activate
+          # Scaffolded workspaces ship this linter; tolerate its absence so a
+          # trimmed-down workspace doesn't fail CI on a missing script.
+          if [ -f scripts/lint-workspace.py ]; then
+            python scripts/lint-workspace.py
+          else
+            echo "No scripts/lint-workspace.py found — skipping workspace lint."
+          fi
+      - name: Check README generated tables are fresh (non-blocking)
+        run: |
+          source .venv/bin/activate
+          # README's <!-- BEGIN:composites/investigations --> tables are generated
+          # from the workspace by `vivarium-workbench gen-readme` (the same sets
+          # the dashboard shows). Adding/editing composites or investigations
+          # without re-running it leaves the tables stale.
+          #
+          # This is COSMETIC drift (the README mirrors content that also lives in
+          # the dashboard), so it is a NON-BLOCKING warning — it must not gate
+          # merges. Correctness (workspace lint + tests) still fails the build.
+          # Refresh anytime with: vivarium-workbench gen-readme --workspace .
+          if vivarium-workbench gen-readme --help >/dev/null 2>&1; then
+            if ! vivarium-workbench gen-readme --workspace . --check; then
+              echo "::warning title=Stale README tables::README generated tables are out of date. Run 'vivarium-workbench gen-readme --workspace .' and commit to refresh them."
+            fi
+          else
+            echo "vivarium-workbench gen-readme unavailable (older pin) — skipping README freshness check."
+          fi
+      - name: Require README read-only workbench link (blocking)
+        env:
+          # The repo variable that selects the publish mode. Passed in so the
+          # stale-hub-link guard below can detect hub/custom-domain repos that
+          # enable publishing via this VARIABLE but do not carry a `hub:` key in
+          # workspace.yaml — the coverage gap in the workspace.yaml-only
+          # hub_enabled() check. `vars` in a reusable workflow resolves against
+          # the CALLER's repo + org, so this is the caller workspace's setting.
+          VIVAWORKBENCH_PUBLIC: ${{ vars.VIVAWORKBENCH_PUBLIC }}
+        run: |
+          # gen-readme fills a prominent link to the published read-only workbench
+          # (URL derived from the git remote). A workspace that is on GitHub but
+          # whose README has NO such link means `gen-readme` was never run after the
+          # remote was linked — a one-time, reader-facing miss.
+          # This is the single BLOCKING README check: it fails until the workbench
+          # link exists, so no workspace ships without it. Refresh with:
+          #   vivarium-workbench gen-readme --workspace .
+          if ! grep -qiE 'github\.io/.+/(workbench|dashboard)/|vivaworkbench\.org' README.md; then
+            echo "::error title=Missing read-only workbench link::README has no published read-only workbench link. Run 'vivarium-workbench gen-readme --workspace .' (after the GitHub remote is linked) and commit the result."
+            exit 1
+          fi
+          echo "read-only workbench link present."
+          # A HUB / custom-domain workspace must link the vivaworkbench.org/?ws=
+          # (or <repo>.vivaworkbench.org) form. The legacy github.io/<repo>/workbench
+          # subpath 301-redirects to a dead /workbench path once the repo serves
+          # from its custom domain, so the directory card dead-ends in
+          # "Failed to load … TypeError: Load failed". A stale README keeps the old
+          # ?data=…github.io/<repo>/workbench link and the presence check above
+          # still passes — this guard catches it.
+          #
+          # Detect hub/custom-domain two ways (either is sufficient):
+          #   (a) gen_readme.hub_enabled('.') — reads workspace.yaml's hub: key.
+          #   (b) the VIVAWORKBENCH_PUBLIC repo VARIABLE opts into a published
+          #       domain (hub / true / an explicit host). This closes the gap
+          #       where a repo publishes to a custom domain via the variable but
+          #       has no hub: key in workspace.yaml, so (a) alone misses it.
+          source .venv/bin/activate 2>/dev/null || true
+          # `|| IS_HUB=""` is load-bearing under `bash -e`: a failed import makes the
+          # command substitution exit non-zero, which would ABORT the step before the
+          # graceful `[ -z ]` skip below — so the guard must never leave it bare.
+          IS_HUB=$(python -c "from vivarium_workbench.gen_readme import hub_enabled; print(1 if hub_enabled('.') else 0)" 2>/dev/null) || IS_HUB=""
+          if [ -z "$IS_HUB" ]; then
+            echo "::warning title=Hub README check skipped::Could not import vivarium_workbench.gen_readme.hub_enabled (older pin, or the symbol moved) — falling back to the VIVAWORKBENCH_PUBLIC variable only."
+            IS_HUB=0
+          fi
+          # (b) variable-driven publish to a custom domain also triggers the guard.
+          # Any non-empty VIVAWORKBENCH_PUBLIC other than "false" means the repo
+          # serves from a custom domain where the github.io subpath link is stale.
+          pub="${VIVAWORKBENCH_PUBLIC:-}"
+          if [ -n "$pub" ] && [ "$pub" != "false" ]; then
+            IS_HUB=1
+          fi
+          if [ "$IS_HUB" = "1" ] && grep -qiE 'github\.io(/|%2[fF])[^ )"]{0,100}(/|%2[fF])workbench' README.md; then
+            echo "::error title=Stale hub README link::This hub/custom-domain workspace's README links the github.io/<repo>/workbench subpath, which 301-redirects to a dead path under the custom domain (\"Load failed\"). Run 'vivarium-workbench gen-readme --workspace .' to emit the vivaworkbench.org/?ws= form and commit."
+            exit 1
+          fi
+      - name: Check generated workflows are fresh vs viva-template (non-blocking)
+        run: |
+          # Under the reusable-workflow model the SHARED CI/publish logic is pulled
+          # live from viva-template@<ref>, so it can never be stale. What remains
+          # locally is the thin caller stub plus any still-copied workflows
+          # (build-and-push / compose-image / publish-reports). Drift in those is
+          # worth surfacing but must NOT block a merge — demoted to a ::warning::
+          # (lever 2 of the propagation redesign). The scheduled
+          # workflow-drift-report still tracks it org-wide.
+          if [ -f scripts/check-workflow-freshness.py ]; then
+            if ! python scripts/check-workflow-freshness.py --check; then
+              echo "::warning title=Stale generated workflow::A generated workflow has drifted from viva-template. This no longer blocks CI; refresh with the sync tooling or re-scaffold when convenient."
+            fi
+          else
+            echo "scripts/check-workflow-freshness.py not present — skipping workflow drift check."
+          fi
+      - name: Run workspace tests
+        if: hashFiles('tests/**/*.py') != ''
+        run: |
+          source .venv/bin/activate
+          pytest tests/ -v --color=yes
+      - name: Publish render check (no study would 404)
+        run: |
+          # The deploy job (publish-dashboard) renders one read-only shell per
+          # study. If any study fails to render, the published site 404s on
+          # opening it. That guard already lives in the deploy — but the deploy
+          # runs AFTER merge, so run the SAME snapshot build here, as a required
+          # PR gate, so the break is caught before merge.
+          source .venv/bin/activate
+          if vivarium-workbench-publish --help >/dev/null 2>&1; then
+            vivarium-workbench-publish --workspace . --out "${RUNNER_TEMP:-/tmp}/render-check"
+          else
+            echo "vivarium-workbench-publish unavailable (older pin) — skipping render check."
+          fi

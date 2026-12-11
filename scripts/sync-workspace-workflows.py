@@ -114,6 +114,21 @@ SYSTEM_DEP_RE = re.compile(
     r"\b(apt-get|apt |aptitude|brew |brew install|yum |dnf |apk |"
     r"sudo install|add-apt-repository)\b")
 
+# A thin CALLER stub invokes a reusable workflow via
+# ``uses: <owner>/<repo>/.github/workflows/<file>.yml@<ref>`` and carries no
+# inline ``steps:`` of its own. When the template has moved to this shape, a
+# workspace that still ships a full-body workflow must be MIGRATED (replace the
+# whole file with the stub, lifting any system-dep into an input) rather than
+# drift-synced — splicing inline steps into a stub would produce garbage.
+REUSABLE_USES_RE = re.compile(
+    r"^\s*uses:\s*\S+/\.github/workflows/\S+\.ya?ml@", re.MULTILINE)
+
+
+def _is_reusable_stub(body: str) -> bool:
+    """True if ``body`` is a thin caller: a reusable-workflow ``uses:`` call with
+    no inline ``steps:``."""
+    return bool(REUSABLE_USES_RE.search(body)) and not iter_step_blocks(body)
+
 
 # ---------------------------------------------------------------------------
 # Reuse the freshness checker's stamp / hash primitives (single source of truth)
@@ -376,7 +391,7 @@ class SyncResult:
     def __init__(self, workflow: str, template: str):
         self.workflow = workflow
         self.template = template
-        self.status = "fresh"          # fresh | stamp-only | content | diverged | unresolved
+        self.status = "fresh"          # fresh | stamp-only | content | migration | diverged | unresolved
         self.old_stamp = ""
         self.new_stamp = ""
         self.preserved: list[tuple[str, bool]] = []  # (identity, is_system_dep)
@@ -411,6 +426,28 @@ def regenerate(ws_text: str, upstream_text: str, template_name: str,
     if python_version:
         tmpl_body = (tmpl_body.replace("{{ python_version }}", python_version)
                               .replace("{{python_version}}", python_version))
+
+    # Reusable-workflow migration guard. If the template is now a thin CALLER
+    # stub, the step-splicing path below would be wrong for a workspace that
+    # still ships a full-body workflow: with no template steps, EVERY workspace
+    # step reads as repo-local and gets spliced into a stub that has nowhere to
+    # put them. Converting full-body -> stub is a deliberate one-time MIGRATION
+    # (done via the migrator, which lifts any system-dep into the stub's
+    # apt-packages/brew-packages input), not a drift-sync. Here we only CLASSIFY,
+    # so the scheduled auto-sync reports "migration" and NEVER writes a PR for it
+    # (open_pr_for_repo writes only for stamp-only/content).
+    if _is_reusable_stub(tmpl_body):
+        if iter_step_blocks(strip_local_markers(ws_text)):
+            res.status = "migration"
+            res.new_text = None
+            return res
+        # Workspace is already a stub -> ordinary stamp/content sync of the stub.
+        res.new_text = (checker.render_stamp(template_name, upstream_hash)
+                        + "\n" + tmpl_body)
+        ws_shared_stub = checker.strip_provenance_block(ws_text).lstrip("\n")
+        res.status = ("stamp-only"
+                      if _norm(ws_shared_stub) == _norm(tmpl_body) else "content")
+        return res
 
     template_steps = iter_step_blocks(tmpl_body)
     template_ids = {s.identity for s in template_steps}
