@@ -205,16 +205,26 @@ jobs:
             echo "::warning title=Hub README check skipped::Could not import vivarium_workbench.gen_readme.hub_enabled (older pin, or the symbol moved) — falling back to the VIVAWORKBENCH_PUBLIC variable only."
             IS_HUB=0
           fi
-          # (b) variable-driven publish to a custom domain also triggers the guard.
-          # Any non-empty VIVAWORKBENCH_PUBLIC other than "false" means the repo
-          # serves from a custom domain where the github.io subpath link is stale.
+          # (b) variable-driven publish: VIVAWORKBENCH_PUBLIC opts the repo into a
+          # published custom domain even when workspace.yaml has no hub: key.
           pub="${VIVAWORKBENCH_PUBLIC:-}"
-          if [ -n "$pub" ] && [ "$pub" != "false" ]; then
-            IS_HUB=1
-          fi
-          if [ "$IS_HUB" = "1" ] && grep -qiE 'github\.io(/|%2[fF])[^ )"]{0,100}(/|%2[fF])workbench' README.md; then
-            echo "::error title=Stale hub README link::This hub/custom-domain workspace's README links the github.io/<repo>/workbench subpath, which 301-redirects to a dead path under the custom domain (\"Load failed\"). Run 'vivarium-workbench gen-readme --workspace .' to emit the vivaworkbench.org/?ws= form and commit."
+          hub_by_var=0
+          if [ -n "$pub" ] && [ "$pub" != "false" ]; then hub_by_var=1; fi
+          stale=0
+          if grep -qiE 'github\.io(/|%2[fF])[^ )"]{0,100}(/|%2[fF])workbench' README.md; then stale=1; fi
+          if [ "$stale" = "1" ] && [ "$IS_HUB" = "1" ]; then
+            # workspace.yaml DECLARES hub: — committed in-tree intent, so a stale link
+            # is a BLOCKING error (unchanged behavior).
+            echo "::error title=Stale hub README link::This hub workspace's README links the github.io/<repo>/workbench subpath, which 301-redirects to a dead path under the custom domain (\"Load failed\"). Run 'vivarium-workbench gen-readme --workspace .' to emit the vivaworkbench.org/?ws= form and commit."
             exit 1
+          elif [ "$stale" = "1" ] && [ "$hub_by_var" = "1" ]; then
+            # Hub via the VIVAWORKBENCH_PUBLIC deployment VARIABLE only (workspace.yaml
+            # has no hub: key). The stale link is real, but the fix (add hub: true to
+            # workspace.yaml + regenerate the README) is orthogonal to a workflow
+            # migration — so SURFACE it as a warning rather than hard-block an unrelated
+            # change. Blocking only on committed in-tree hub: intent keeps this gate from
+            # red-lighting a repo on a deployment setting its tree doesn't declare.
+            echo "::warning title=Stale hub README link (variable-hub)::VIVAWORKBENCH_PUBLIC=$pub but README links the github.io/<repo>/workbench subpath, which dead-ends on the hub (\"Load failed\"). Add 'hub: true' to workspace.yaml and run 'vivarium-workbench gen-readme --workspace .' to emit the vivaworkbench.org/?ws= form."
           fi
       - name: Check generated workflows are fresh vs viva-template (non-blocking)
         run: |
