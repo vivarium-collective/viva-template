@@ -4,6 +4,19 @@ created: "{{ today }}"
 plugin_version: {{ plugin_version }}
 package_path: {{ package_path }}
 
+# Optional — list this workspace on the vivaworkbench.org directory.
+# It's automatic: add the `viva` GitHub topic to the repo
+# (`gh repo edit vivarium-collective/<repo> --add-topic viva`) and publish a
+# read-only bundle (the publish-dashboard workflow does this), and it appears on
+# the directory on the next rebuild. Uncomment `hub:` only to polish the card or
+# to opt out — without it, the listing falls back to the catalog's metadata.
+# hub:
+#   publish: true            # set false to opt OUT while still in the catalog
+#   name: {{ workspace_name }}   # display name on the directory card
+#   blurb: One-line description for the directory card.
+#   tags: []
+#   avatar: assets/avatar.png   # optional, repo-relative image
+
 # Directory layout. New workspaces group their research directories under a
 # tidy `workspace/` subtree (the dirs below); the hidden `.pbg/` machine state
 # stays at the root like `.git/`. Tooling (dashboard, lint, skills) resolves
