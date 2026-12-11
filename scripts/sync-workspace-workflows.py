@@ -333,16 +333,38 @@ def build_local_block(steps: list[Step], indent: int) -> str:
     return header + body + footer
 
 
-def _anchor_index(template_steps: list[Step]) -> int:
-    """Index in the template's step list before which the local block is spliced:
-    just before the first dependency/venv-install step (so system deps are present
-    before the build). Falls back to after the first step."""
-    install_re = re.compile(
-        r"(install uv|install dependencies|set up venv|pip install uv|"
-        r"uv venv|uv sync|uv pip install|setup-uv)", re.IGNORECASE)
-    for i, step in enumerate(template_steps):
-        if install_re.search(step.text):
-            return i
+def _anchor_index(template_steps: list[Step], has_system_dep: bool = True) -> int:
+    """Index in the template's step list before which the local block is spliced.
+
+    A SYSTEM-DEP block (apt-get/brew/…) must run BEFORE the dependency/venv
+    install so the install can compile against the library — anchor just before
+    the first setup/venv/dependency step. Any OTHER block (e.g. a uv-dependent
+    ``uv pip install … @main`` step) must run AFTER the dependency install, where
+    ``uv`` and the venv already exist: anchoring such a step before ``setup-uv``
+    was the cause of the ``uv: command not found`` (exit 127) publish failures.
+    (A single block mixing both kinds is not split — it is treated as system-dep
+    and placed before install; no current workflow has such a block.) Falls back
+    sensibly when the expected steps are absent."""
+    setup_re = re.compile(
+        r"(install uv|pip install uv|uv venv|set up venv|setup-uv)", re.IGNORECASE)
+    deps_re = re.compile(
+        r"(install dependencies|uv sync|uv pip install)", re.IGNORECASE)
+    if has_system_dep:
+        for i, step in enumerate(template_steps):
+            if setup_re.search(step.text) or deps_re.search(step.text):
+                return i
+        return min(1, len(template_steps))
+    # Non-system-dep: after the LAST dependency-install step (uv + venv ready).
+    last_deps = next(
+        (i for i in range(len(template_steps) - 1, -1, -1)
+         if deps_re.search(template_steps[i].text)), None)
+    if last_deps is not None:
+        return last_deps + 1
+    # No dependency-install step found: fall back to just after the setup/uv step.
+    first_setup = next(
+        (i for i, s in enumerate(template_steps) if setup_re.search(s.text)), None)
+    if first_setup is not None:
+        return first_setup + 1
     return min(1, len(template_steps))
 
 
@@ -416,8 +438,10 @@ def regenerate(ws_text: str, upstream_text: str, template_name: str,
         # normalize preserved steps to the template's step indent
         normalized = [_reindent_step(s, indent) for s in preserved]
         block = build_local_block(normalized, indent)
+        has_system_dep = any(SYSTEM_DEP_RE.search(s.text) for s in preserved)
         new_body = _splice_block(tmpl_body, template_steps,
-                                 _anchor_index(template_steps), block)
+                                 _anchor_index(template_steps, has_system_dep),
+                                 block)
     else:
         new_body = tmpl_body
 
