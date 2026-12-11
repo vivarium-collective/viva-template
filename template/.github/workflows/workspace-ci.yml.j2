@@ -8,7 +8,7 @@
 # re-scaffolding, or by copying the current source from
 #   vivarium-collective/viva-template/template/.github/workflows/<template>
 # template: workspace-ci.yml.j2
-# sha256: 5cbbffaff3590eb693cb1cfedf7cb4ac17bc2a7a135184dfdc5a0d7a53f86d61
+# sha256: 563d3cad2b4ade32d2027d6e05142abc4e8b1b52c641e9136540110e52526a66
 # <<< viva-template-provenance <<<
 
 name: workspace-ci
@@ -174,11 +174,18 @@ jobs:
           # <repo>/workbench link and the presence check above still passes — this
           # guard catches it. Reuse the generator's OWN hub detection
           # (gen_readme.hub_enabled) so this gate and gen-readme can never
-          # disagree; if the import is unavailable (older pin) the guard is
-          # skipped, not failed. (The github.io base is URL-encoded in the ?data=
-          # form, so match both '/' and '%2F'.)
+          # disagree. If the import is unavailable the guard is skipped (not
+          # failed) but with a VISIBLE ::warning:: — every workspace has
+          # vivarium-workbench as a dep, so a skip means an older pin or a moved
+          # symbol, and a future refactor must not silently drop this protection.
+          # (The github.io base is URL-encoded in the ?data= form, so match both
+          # '/' and '%2F'.)
           source .venv/bin/activate 2>/dev/null || true
-          IS_HUB=$(python -c "from vivarium_workbench.gen_readme import hub_enabled; print(1 if hub_enabled('.') else 0)" 2>/dev/null || echo 0)
+          IS_HUB=$(python -c "from vivarium_workbench.gen_readme import hub_enabled; print(1 if hub_enabled('.') else 0)" 2>/dev/null)
+          if [ -z "$IS_HUB" ]; then
+            echo "::warning title=Hub README check skipped::Could not import vivarium_workbench.gen_readme.hub_enabled (older pin, or the symbol moved) — the stale-hub-link guard did NOT run."
+            IS_HUB=0
+          fi
           if [ "$IS_HUB" = "1" ] && grep -qiE 'github\.io(/|%2[fF])[^ )"]{0,100}(/|%2[fF])workbench' README.md; then
             echo "::error title=Stale hub README link::This hub workspace's README links the github.io/<repo>/workbench subpath, which 301-redirects to a dead path under the custom domain (\"Load failed\"). Run 'vivarium-workbench gen-readme --workspace .' to emit the vivaworkbench.org/?ws= form and commit."
             exit 1
