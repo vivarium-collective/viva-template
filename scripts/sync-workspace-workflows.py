@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import functools
 import importlib.util
 import json
 import os
@@ -102,6 +103,7 @@ CHECKER_PATH = REPO_ROOT / "template" / "scripts" / "check-workflow-freshness.py
 
 DEFAULT_ORG = "vivarium-collective"
 SYNC_BRANCH = "chore/sync-workflows"
+MIGRATE_BRANCH = "chore/migrate-reusable-workflows"
 
 # Sanctioned marker block: everything between these two lines in a workspace
 # workflow is repo-local and carried over verbatim across syncs.
@@ -128,6 +130,166 @@ def _is_reusable_stub(body: str) -> bool:
     """True if ``body`` is a thin caller: a reusable-workflow ``uses:`` call with
     no inline ``steps:``."""
     return bool(REUSABLE_USES_RE.search(body)) and not iter_step_blocks(body)
+
+
+# ---------------------------------------------------------------------------
+# One-time migration: full-body workspace workflow -> thin reusable-caller stub
+# ---------------------------------------------------------------------------
+#
+# The sha256 of the LAST pre-stub template body for each managed workflow (the
+# stamp a workspace carries iff it was generated from the exact standard pre-stub
+# template — the state the earlier #119/#122/#123 sweeps converged every repo to).
+# A workspace whose stamp matches one of these is known to be the standard body
+# PLUS at most a ``# >>> workspace-local >>>`` block, so it can be migrated to the
+# stub safely: the standard body is discarded (its logic now lives in the reusable
+# workflow) and only the local block needs handling. A workspace with ANY OTHER
+# stamp is on an older/edited template whose body we cannot vouch for -> it is
+# flagged for manual migration rather than risk dropping an un-blocked edit.
+PRESTUB_HASHES = {
+    "workspace-ci.yml.j2":
+        "9868322cd94ebfd884121d0074c344cbbc121c3e3e921de1a59c164286e1fc8e",
+    "publish-dashboard.yml":
+        "c6bc57e437000194a5ac4d6799d3f548bca35bc810ff0424b85063df84a48ab6",
+}
+
+
+@functools.lru_cache(maxsize=None)
+def _known_template_hashes(template_name: str) -> frozenset:
+    """Canonical hashes of EVERY historical version of this template file in git —
+    the full set of 'standard' bodies this template has ever had. A workspace
+    whose stamp is in this set was generated from SOME standard template version
+    (so its body is a standard body plus at most a ``# >>> workspace-local >>>``
+    block) and is safe to migrate; a stamp outside it means a hand-edited workflow
+    that needs manual review, not a blind stub swap."""
+    path = f"template/.github/workflows/{template_name}"
+    hashes = set()
+    if template_name in PRESTUB_HASHES:
+        hashes.add(PRESTUB_HASHES[template_name])
+    try:
+        commits = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "log", "--format=%H", "--", path],
+            capture_output=True, text=True, check=True, timeout=60).stdout.split()
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired,
+            FileNotFoundError):
+        commits = []
+    for commit in commits:
+        try:
+            txt = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "show", f"{commit}:{path}"],
+                capture_output=True, text=True, check=True, timeout=30).stdout
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            continue
+        if txt:
+            hashes.add(checker.canonical_hash(txt))
+    return frozenset(hashes)
+
+
+def _local_block_steps(text: str) -> list["Step"]:
+    """The step blocks inside a workspace's ``# >>> workspace-local >>>`` block —
+    the repo's explicit, preserved customizations. Empty if there is no block."""
+    inner: list[str] = []
+    in_block = False
+    for line in text.splitlines(keepends=True):
+        s = line.strip()
+        if s == LOCAL_BEGIN:
+            in_block = True
+            continue
+        if s == LOCAL_END:
+            in_block = False
+            continue
+        if in_block:
+            inner.append(line)
+    block = "".join(inner)
+    if not block.strip():
+        return []
+    # Wrap in a synthetic ``steps:`` context so iter_step_blocks parses the items
+    # (the block's header comment lines are indented to the step level and ignored).
+    return iter_step_blocks("steps:\n" + block)
+
+
+def _extract_system_packages(step_text: str) -> tuple[list[str], list[str]]:
+    """Parse apt / brew package names out of a system-dependency step's run lines.
+    Returns (apt_packages, brew_packages). Flags (-y, --no-install-recommends) and
+    anything after a shell operator/comment are dropped."""
+    apt: list[str] = []
+    brew: list[str] = []
+    for m in re.finditer(r"apt(?:-get)?\s+install\s+([^\n]+)", step_text):
+        tail = re.split(r"[#&|;]", m.group(1))[0]
+        apt += [t for t in tail.split() if not t.startswith("-")]
+    for m in re.finditer(r"brew\s+install\s+([^\n]+)", step_text):
+        tail = re.split(r"[#&|;]", m.group(1))[0]
+        brew += [t for t in tail.split() if not t.startswith("-")]
+    # de-dup preserving order
+    return list(dict.fromkeys(apt)), list(dict.fromkeys(brew))
+
+
+def _set_stub_input(stub_body: str, key: str, value: str) -> str | None:
+    """Set a ``with:`` input (e.g. ``apt-packages: "libfoo"``) in a caller stub.
+    Returns None if the stub has no such input line to fill."""
+    pattern = re.compile(rf'(^\s*{re.escape(key)}:\s*)"[^"]*"', re.MULTILINE)
+    if not pattern.search(stub_body):
+        return None
+    return pattern.sub(rf'\g<1>"{value}"', stub_body, count=1)
+
+
+def _extract_python_version(ws_text: str) -> str | None:
+    """The ``python-version: "X.Y"`` the OLD full-body workflow actually ran on.
+    Migration must carry this forward verbatim: the pre-stub template hard-set
+    "3.12", and some repos rely on it (e.g. a ``; python_version >= '3.12'``
+    conditional dependency). Re-deriving a lower version from requires-python
+    would silently drop such a dep and break CI."""
+    m = re.search(r'python-version:\s*["\']?(\d+\.\d+)', ws_text)
+    return m.group(1) if m else None
+
+
+def migrate_workflow(ws_text: str, stub_template_text: str, template_name: str,
+                     python_version: str | None = None
+                     ) -> tuple[str | None, str | None]:
+    """Produce the migrated thin-stub text for one full-body workflow.
+
+    Returns ``(new_text, manual_reason)``. ``new_text`` is the stamped stub (with
+    any system-dep packages lifted from the ``# >>> workspace-local >>>`` block
+    into the stub's apt-packages/brew-packages input); it is None with a
+    ``manual_reason`` when a preserved step cannot be expressed as a stub input
+    (e.g. an "Ensure the publish CLI" step) — such a repo needs deliberate
+    migration (fix its pyproject so ``uv sync`` installs the tool), not a stub
+    swap that would silently drop the step."""
+    stub_body = checker.strip_provenance_block(stub_template_text).lstrip("\n")
+    # Preserve the OLD workflow's python-version verbatim (behavior-preserving);
+    # only fall back to the caller's derived value if the old file has none.
+    pv = _extract_python_version(ws_text) or python_version
+    if pv:
+        stub_body = (stub_body.replace("{{ python_version }}", pv)
+                              .replace("{{python_version}}", pv))
+
+    apt: list[str] = []
+    brew: list[str] = []
+    inexpressible: list[str] = []
+    for step in _local_block_steps(ws_text):
+        a, b = _extract_system_packages(step.text)
+        if a or b:
+            apt += a
+            brew += b
+        else:
+            inexpressible.append(step.identity)
+    if inexpressible:
+        return None, ("preserved step(s) not expressible as a stub input: "
+                      + ", ".join(inexpressible))
+
+    new_body = stub_body
+    for key, pkgs in (("apt-packages", apt), ("brew-packages", brew)):
+        if not pkgs:
+            continue
+        updated = _set_stub_input(new_body, key, " ".join(dict.fromkeys(pkgs)))
+        if updated is None:
+            return None, (f"system-dep {pkgs} but the {template_name} stub has no "
+                          f"{key} input to receive it")
+        new_body = updated
+
+    new_text = (checker.render_stamp(template_name,
+                                     checker.canonical_hash(stub_template_text))
+                + "\n" + new_body)
+    return new_text, None
 
 
 # ---------------------------------------------------------------------------
@@ -391,11 +553,12 @@ class SyncResult:
     def __init__(self, workflow: str, template: str):
         self.workflow = workflow
         self.template = template
-        self.status = "fresh"          # fresh | stamp-only | content | migration | diverged | unresolved
+        self.status = "fresh"          # fresh | stamp-only | content | migration | migrate | manual | diverged | unresolved
         self.old_stamp = ""
         self.new_stamp = ""
         self.preserved: list[tuple[str, bool]] = []  # (identity, is_system_dep)
         self.new_text: str | None = None
+        self.detail = ""               # human note (e.g. why a migrate was flagged manual)
 
 
 def regenerate(ws_text: str, upstream_text: str, template_name: str,
@@ -698,6 +861,162 @@ def _pr_body(changed: list[SyncResult],
 
 
 # ---------------------------------------------------------------------------
+# One-time migration driver (full-body workspace workflow -> @v1 stub)
+# ---------------------------------------------------------------------------
+
+def _migrate_result(ws_text: str, stub_text: str, template_name: str,
+                    pv: str | None, known_hashes: frozenset | None = None
+                    ) -> SyncResult:
+    """Classify + (when safe) produce the migrated stub for one workflow."""
+    if known_hashes is None:
+        known_hashes = frozenset(
+            {PRESTUB_HASHES.get(template_name)} - {None})
+    res = SyncResult(checker._output_name(template_name), template_name)
+    stamp = checker.parse_stamp(ws_text)
+    if stamp is None:
+        res.status = "fresh"            # unmanaged / unstamped -> not ours to migrate
+        return res
+    res.old_stamp = stamp["sha256"]
+    body = checker.strip_provenance_block(ws_text).lstrip("\n")
+    if _is_reusable_stub(body):
+        res.status = "fresh"            # already a stub (migrated) — nothing to do
+        return res
+    if stamp.get("divergence"):
+        res.status = "diverged"         # intentional fork — never auto-touch
+        res.detail = stamp["divergence"]
+        return res
+    res.new_stamp = checker.canonical_hash(stub_text)
+    if stamp["sha256"] not in known_hashes:
+        res.status = "manual"
+        res.detail = (f"stamp {stamp['sha256'][:12]} is not a known standard "
+                      f"template version — hand-edited workflow, review by hand")
+        return res
+    new_text, reason = migrate_workflow(ws_text, stub_text, template_name, pv)
+    if new_text is None:
+        res.status = "manual"
+        res.detail = reason or "preserved customization not auto-migratable"
+        return res
+    res.status = "migrate"
+    res.new_text = new_text
+    res.preserved = [(s.identity, bool(SYSTEM_DEP_RE.search(s.text)))
+                     for s in _local_block_steps(ws_text)]
+    return res
+
+
+def migrate_repo(full_name: str, stub_templates: dict[str, str]) -> list[SyncResult]:
+    """Compute the migration for every managed, stamped workflow in a repo."""
+    results: list[SyncResult] = []
+    present = set(list_repo_workflow_files(full_name))
+    pyproject = fetch_repo_file(full_name, "pyproject.toml")
+    pv = _derive_python_version_from_text(pyproject)
+    for template_name, stub_text in stub_templates.items():
+        # Only migrate templates that are ACTUALLY reusable-caller stubs now; the
+        # still-copied full-body templates (build-and-push / compose-image /
+        # publish-reports) are not part of this migration and stay as they are.
+        if not _is_reusable_stub(
+                checker.strip_provenance_block(stub_text).lstrip("\n")):
+            continue
+        out_name = checker._output_name(template_name)
+        if out_name not in present:
+            continue
+        ws_text = fetch_repo_file(full_name, f".github/workflows/{out_name}")
+        if ws_text is None:
+            continue
+        res = _migrate_result(ws_text, stub_text, template_name, pv,
+                              _known_template_hashes(template_name))
+        if res.status != "fresh":
+            results.append(res)
+    return results
+
+
+def open_migration_pr_for_repo(full_name: str,
+                               stub_templates: dict[str, str]) -> str | None:
+    """Clone, write the migrated stub(s) on a branch, commit, open a migration PR.
+    Only files classified ``migrate`` are written; ``manual`` files are left as-is
+    and surfaced in the PR body so a human finishes them."""
+    results = migrate_repo(full_name, stub_templates)
+    to_write = [r for r in results if r.status == "migrate" and r.new_text]
+    manual = [r for r in results if r.status == "manual"]
+    if not to_write:
+        if manual:
+            print(f"  ~ {full_name}: all managed workflows need MANUAL migration "
+                  f"({', '.join(r.workflow for r in manual)}) — no PR opened")
+        else:
+            print(f"  = {full_name}: nothing to migrate")
+        return None
+
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / full_name.split("/")[-1]
+        try:
+            _gh(["repo", "clone", full_name, str(dest), "--", "--depth", "1"])
+        except subprocess.CalledProcessError as exc:
+            print(f"  ! clone failed for {full_name}: {exc.stderr.strip()}",
+                  file=sys.stderr)
+            return None
+        wf_dir = dest / ".github" / "workflows"
+        for r in to_write:
+            (wf_dir / r.workflow).write_text(r.new_text, encoding="utf-8")
+
+        _git = lambda *a: subprocess.run(["git", "-C", str(dest), *a],
+                                         capture_output=True, text=True, check=True)
+        _git("config", "user.name", "Eran Agmon")
+        _git("config", "user.email", "agmon@uchc.edu")
+        _git("checkout", "-b", MIGRATE_BRANCH)
+        _git("add", ".github/workflows")
+        body_lines = [f"- {r.workflow}: migrate to @v1 reusable stub"
+                      + (f" (lifted: {', '.join(i for i, _ in r.preserved)})"
+                         if r.preserved else "")
+                      for r in to_write]
+        commit_msg = ("chore: migrate generated workflows to viva-template @v1 "
+                      "reusable workflows\n\n" + "\n".join(body_lines))
+        _git("commit", "-m", commit_msg)
+        try:
+            _git("push", "-u", "origin", MIGRATE_BRANCH, "--force")
+        except subprocess.CalledProcessError as exc:
+            print(f"  ! push failed for {full_name}: "
+                  f"{(exc.stderr or '').strip()}", file=sys.stderr)
+            raise
+
+        pr_body = _migration_pr_body(to_write, manual)
+        try:
+            out = _gh(["pr", "create", "--repo", full_name,
+                       "--head", MIGRATE_BRANCH, "--base", _default_branch(dest),
+                       "--title", "chore: migrate workflows to viva-template @v1 "
+                                  "reusable workflows",
+                       "--body", pr_body]).stdout.strip()
+            print(f"  + {full_name}: {out}")
+            return out
+        except subprocess.CalledProcessError as exc:
+            print(f"  ! PR create failed for {full_name}: {exc.stderr.strip()}",
+                  file=sys.stderr)
+            return None
+
+
+def _migration_pr_body(to_write: list[SyncResult],
+                       manual: list[SyncResult]) -> str:
+    lines = ["Migrates generated workflows from the copied full body to the thin",
+             "caller stub that `uses:` viva-template's reusable workflows pinned",
+             "`@v1` (viva-template reusable-workflows rollout). After this, a change",
+             "to the shared CI/publish logic reaches this repo on a `v1` tag move —",
+             "no re-stamp, no per-repo sync PR.", "",
+             "| Workflow | Action |", "|---|---|"]
+    for r in to_write:
+        lift = (f" (lifted into inputs: {', '.join(i for i, _ in r.preserved)})"
+                if r.preserved else "")
+        lines.append(f"| `{r.workflow}` | → `@v1` reusable stub{lift} |")
+    for r in manual:
+        lines.append(f"| `{r.workflow}` | **left as-is — manual migration** "
+                     f"({r.detail}) |")
+    if manual:
+        lines += ["", "> Some workflow(s) were NOT auto-migrated and remain the "
+                  "full body — see the reason above. They keep working unchanged "
+                  "until migrated by hand (e.g. fix pyproject so `uv sync` installs "
+                  "the publish CLI, then swap to the stub)."]
+    lines += ["", "Generated by `scripts/sync-workspace-workflows.py --migrate`."]
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
 # Reporting
 # ---------------------------------------------------------------------------
 
@@ -713,15 +1032,15 @@ def print_report(repo_results: list[tuple[str, list[SyncResult]]],
     for full_name, results in sorted(drifted):
         lines.append(f"## {full_name}")
         lines.append("")
-        lines.append("| Workflow | Drift | Stamp | Preserved customizations |")
+        lines.append("| Workflow | Status | Stamp | Preserved / note |")
         lines.append("|---|---|---|---|")
         for res in results:
-            preserved = ", ".join(
+            note = res.detail or ", ".join(
                 f"{ident}{' (system-dep)' if sysdep else ''}"
                 for ident, sysdep in res.preserved) or "—"
             lines.append(
                 f"| `{res.workflow}` | **{res.status}** | "
-                f"`{res.old_stamp[:12]}`→`{res.new_stamp[:12]}` | {preserved} |")
+                f"`{res.old_stamp[:12]}`→`{res.new_stamp[:12]}` | {note} |")
         lines.append("")
     report = "\n".join(lines) + "\n"
     print(report)
@@ -753,6 +1072,13 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--open-pr", action="store_true",
                       help="clone each drifted repo, commit the regenerated "
                            "workflows on a branch, and open a PR.")
+    parser.add_argument("--migrate", action="store_true",
+                        help="ONE-TIME: migrate full-body workflows to the @v1 "
+                             "reusable-caller stub (lifting system-deps into stub "
+                             "inputs; flagging inexpressible preserved steps for "
+                             "manual migration). Pairs with --open-pr to open "
+                             "migration PRs; default (no --open-pr) is a dry-run "
+                             "classification. Run from a post-stub template main.")
     args = parser.parse_args(argv)
 
     if not args.repo and not args.all:
@@ -788,7 +1114,12 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_results: list[tuple[str, list[SyncResult]]] = []
     for full_name in repos:
-        if dry_run:
+        if args.migrate:
+            results = migrate_repo(full_name, templates)
+            repo_results.append((full_name, results))
+            if not dry_run and any(r.status == "migrate" for r in results):
+                open_migration_pr_for_repo(full_name, templates)
+        elif dry_run:
             repo_results.append((full_name, sync_repo(full_name, templates)))
         else:
             # open-pr: still compute drift so we skip fresh repos, then PR.
