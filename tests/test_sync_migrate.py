@@ -119,6 +119,23 @@ def test_migrate_flags_inexpressible_preserved_step():
     assert "Ensure the publish CLI" in reason
 
 
+def test_migrate_preserves_old_python_version():
+    """The old workflow's python-version is carried forward verbatim, even when the
+    caller would derive a lower one (pde-particle relies on CI running 3.12 for a
+    `; python_version >= '3.12'` conditional dep)."""
+    body = FULL_CI_CLEAN.replace(
+        "    steps:\n",
+        '    steps:\n      - uses: actions/setup-python@v6\n'
+        '        with:\n          python-version: "3.12"\n')
+    new_text, reason = sync.migrate_workflow(
+        _stamped(body, "workspace-ci.yml.j2",
+                 sync.PRESTUB_HASHES["workspace-ci.yml.j2"]),
+        CI_STUB, "workspace-ci.yml.j2", python_version="3.11")
+    assert reason is None
+    assert 'python-version: "3.12"' in new_text
+    assert 'python-version: "3.11"' not in new_text
+
+
 def test_migrate_clean_body_produces_stub():
     new_text, reason = sync.migrate_workflow(
         _stamped(FULL_CI_CLEAN, "workspace-ci.yml.j2",

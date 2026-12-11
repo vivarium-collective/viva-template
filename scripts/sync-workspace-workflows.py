@@ -232,10 +232,20 @@ def _set_stub_input(stub_body: str, key: str, value: str) -> str | None:
     return pattern.sub(rf'\g<1>"{value}"', stub_body, count=1)
 
 
+def _extract_python_version(ws_text: str) -> str | None:
+    """The ``python-version: "X.Y"`` the OLD full-body workflow actually ran on.
+    Migration must carry this forward verbatim: the pre-stub template hard-set
+    "3.12", and some repos rely on it (e.g. a ``; python_version >= '3.12'``
+    conditional dependency). Re-deriving a lower version from requires-python
+    would silently drop such a dep and break CI."""
+    m = re.search(r'python-version:\s*["\']?(\d+\.\d+)', ws_text)
+    return m.group(1) if m else None
+
+
 def migrate_workflow(ws_text: str, stub_template_text: str, template_name: str,
                      python_version: str | None = None
                      ) -> tuple[str | None, str | None]:
-    """Produce the migrated thin-stub text for one full-body workspace workflow.
+    """Produce the migrated thin-stub text for one full-body workflow.
 
     Returns ``(new_text, manual_reason)``. ``new_text`` is the stamped stub (with
     any system-dep packages lifted from the ``# >>> workspace-local >>>`` block
@@ -245,9 +255,12 @@ def migrate_workflow(ws_text: str, stub_template_text: str, template_name: str,
     migration (fix its pyproject so ``uv sync`` installs the tool), not a stub
     swap that would silently drop the step."""
     stub_body = checker.strip_provenance_block(stub_template_text).lstrip("\n")
-    if python_version:
-        stub_body = (stub_body.replace("{{ python_version }}", python_version)
-                              .replace("{{python_version}}", python_version))
+    # Preserve the OLD workflow's python-version verbatim (behavior-preserving);
+    # only fall back to the caller's derived value if the old file has none.
+    pv = _extract_python_version(ws_text) or python_version
+    if pv:
+        stub_body = (stub_body.replace("{{ python_version }}", pv)
+                              .replace("{{python_version}}", pv))
 
     apt: list[str] = []
     brew: list[str] = []
