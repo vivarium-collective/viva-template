@@ -75,6 +75,17 @@ jobs:
       - name: Install dependencies (incl. vivarium-workbench)
         run: uv sync --extra dev || uv sync
 
+      - name: Ensure the publish CLI is current (latest vivarium-workbench main)
+        # LOAD-BEARING for shell-hosting. Without this, the build uses whatever
+        # vivarium-workbench this repo's uv.lock pins — often one that PREDATES
+        # publish._shell_host — so VIVARIUM_WORKBENCH_SHELL_ASSETS is silently
+        # ignored and the bundle bakes stale assets. The old full-body workflows
+        # carried this step; the @v1-stub migration must not lose it.
+        # --refresh-package: setup-uv caches uv's git clone of @main, so a stale
+        #   cached clone would re-pin an old workbench; this re-fetches it.
+        # --reinstall-package: re-stage its console scripts + baked assets.
+        run: uv pip install --refresh-package vivarium-workbench --reinstall-package vivarium-workbench "vivarium-workbench @ git+https://github.com/vivarium-collective/vivarium-workbench.git@main"
+
       - name: Resolve publish target
         # SUBPATH (default) vs CUSTOM DOMAIN (gh-pages root + CNAME) vs HUB, chosen
         # by the repo variable VIVAWORKBENCH_PUBLIC. Default (unset/false) unchanged.
