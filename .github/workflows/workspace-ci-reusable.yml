@@ -247,6 +247,21 @@ jobs:
         run: |
           source .venv/bin/activate
           pytest tests/ -v --color=yes
+      - name: Contract-test the workspace processes
+        run: |
+          source .venv/bin/activate
+          # Every process/step declares a typed interface — its contract. This gate
+          # runs `vwb test-contracts` across every registered process and fails the
+          # PR if one can't honor its contract (a malformed config schema). An `any`
+          # wildcard port or a port-less base type does NOT fail it; requiring fully
+          # typed ports is opt-in (raise the bar with --min-completeness 0.8).
+          # Guarded on availability so a workspace pinned to an older
+          # vivarium-workbench (before `test-contracts`) skips it, not fails.
+          if vivarium-workbench test-contracts --help >/dev/null 2>&1; then
+            vivarium-workbench test-contracts --workspace .
+          else
+            echo "vivarium-workbench test-contracts unavailable (older pin) — skipping process contract test."
+          fi
       - name: Publish render check (no study would 404)
         run: |
           # The deploy job (publish-dashboard) renders one read-only shell per
