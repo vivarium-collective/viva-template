@@ -120,6 +120,14 @@ jobs:
         # Run inside the activated venv so the publish console script is on PATH.
         # base-path is "" in domain mode (served at the root) and /<repo>/workbench
         # in subpath mode; the build script omits --base-path when it is empty.
+        env:
+          # Route the bundle's workbench JS to the always-latest central shell so a
+          # framework fix is live after one shell rebuild, with no per-workspace
+          # republish (publish._shell_host reads this; absolute URL required, e.g.
+          # https://vivaworkbench.org/app/assets). Sourced from the org Actions
+          # variable: unset → self-contained baked bundle (the default), and
+          # clearing the variable rolls the whole fleet back on the next republish.
+          VIVARIUM_WORKBENCH_SHELL_ASSETS: ${{ vars.VIVARIUM_WORKBENCH_SHELL_ASSETS }}
         run: |
           source .venv/bin/activate
           bash scripts/publish_dashboard.sh \
