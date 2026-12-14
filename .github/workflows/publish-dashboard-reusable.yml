@@ -75,6 +75,18 @@ jobs:
       - name: Install dependencies (incl. vivarium-workbench)
         run: uv sync --extra dev || uv sync
 
+      - name: Pin vivarium-workbench to current main (published UI must be fresh)
+        # `uv sync` installs the lock's pinned vivarium-workbench commit (and uv's
+        # cached `branch=main` resolution can override even that), so the published
+        # snapshot ships a stale UI. Resolve main's HEAD fresh via `git ls-remote`
+        # (no cache) and force-reinstall exactly that commit, leaving every other
+        # dependency on its locked version.
+        run: |
+          WB_SHA=$(git ls-remote https://github.com/vivarium-collective/vivarium-workbench.git refs/heads/main | cut -f1)
+          echo "vivarium-workbench main = $WB_SHA"
+          uv pip install --reinstall-package vivarium-workbench \
+            "vivarium-workbench @ git+https://github.com/vivarium-collective/vivarium-workbench.git@${WB_SHA}"
+
       - name: Resolve publish target
         # SUBPATH (default) vs CUSTOM DOMAIN (gh-pages root + CNAME) vs HUB, chosen
         # by the repo variable VIVAWORKBENCH_PUBLIC. Default (unset/false) unchanged.
