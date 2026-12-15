@@ -42,6 +42,10 @@ on:
         description: "Space-separated Homebrew packages to install before the venv. Empty for most workspaces."
         type: string
         default: ""
+      extras:
+        description: "Comma-separated optional-dependency extras to install editably (`pip install -e .[<extras>]`). Default `dev`; a workspace whose tests need engine/serve extras sets e.g. `dev,serve,all`."
+        type: string
+        default: "dev"
 
 jobs:
   test:
@@ -112,7 +116,7 @@ jobs:
           # CI run instead of `uv pip install` aborting with
           # "does not appear to be a Python project".
           if [ -f pyproject.toml ] || [ -f setup.py ]; then
-            uv pip install -e ".[dev]"
+            uv pip install -e ".[${{ inputs.extras }}]"
           else
             echo "No root pyproject.toml/setup.py found — installing dev tooling only."
             uv pip install pytest
