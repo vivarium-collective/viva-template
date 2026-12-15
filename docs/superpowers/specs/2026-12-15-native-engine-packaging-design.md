@@ -1,7 +1,7 @@
 # Native-engine packaging contract
 
 **Date:** 2026-12-15
-**Status:** proposed
+**Status:** accepted — implemented (2026-12-15)
 **Scope:** viva ecosystem — simulator-wrapper packages, viva-template, workspace publish/report CI.
 
 ## Intent / the why
@@ -106,25 +106,34 @@ fail a wrapper when:
 Plus a workflow-convention check: publish/report jobs install base, never
 `.[engine]`.
 
-## What is left to the implementer
+## Resolved implementation decisions
 
-- The exact `[tool.viva.engine]` schema and how `run` / `remote-run` consume it.
-- The lint rule's native-engine detection (allowlist of known compiled engines
-  vs. a heuristic on sdist-only + build-backend).
-- Whether wheels-first for `pymem3dg` means upstream contribution or a hosted
-  wheel index.
+- **`[tool.viva.engine]` schema:** `extra` (the optional-dependencies group that
+  installs the engine) + `system_apt` / `system_brew` / `conda` (OS packages, by
+  manager) + `notes`. Read by
+  `viva_superpowers.package_audit.read_engine_manifest`. Worked example:
+  `viva-mem3dg` 0.1.3.
+- **Lint detection:** an explicit allowlist, `SDIST_ONLY_ENGINES` (currently
+  `{"pymem3dg"}`), not a heuristic — engines that already ship wheels
+  (readdy / lammps) are deliberately not listed, so they stay fine as base deps.
+- **wheels-first for `pymem3dg`:** still open (north star) — upstream wheels or a
+  hosted wheel index; tracked as follow-up, not blocking the contract.
 
-## Rollout
+## Rollout — done
 
-1. Land this doc in viva-template (done by this PR).
-2. Add the lint checks to `lint-workspace.py` + ecosystem lint.
-3. Audit native wrappers for compliance:
-   - `viva-mem3dg` ✓ (contract met on main) — **cut a `0.1.2` tag** so workspaces
-     pin a tag, not a floating rev.
-   - confirm `viva-medyan` and any other compiled wrappers; `readdy` / `lammps`
-     are already wheel-based.
-4. Define the `[tool.viva.engine]` manifest schema and wire the run / remote-run
-   path to consume it.
+1. ✅ Design doc landed (this file; #133).
+2. ✅ Lint enforcement in `viva_superpowers/package_audit.py` — WARN on a
+   wheel-less native engine in base deps, on a module-level engine import, and on
+   a missing `[tool.viva.engine]` manifest (viva-superpowers #456, #457).
+3. ✅ Native-wrapper audit: ecosystem already compliant — `viva-mem3dg` uses the
+   `[engine]` extra (released as **0.1.2**, manifest added in **0.1.3**);
+   `readdy` / `lammps` ship wheels; `viva-medyan` provisions MEDYAN as an external
+   binary (no PyPI engine dep). `viva-showcase` repinned to the `0.1.2` tag (#16).
+4. ✅ `[tool.viva.engine]` manifest schema defined and the `run` / `remote-run`
+   skills wired to consult it (viva-mem3dg #13; viva-superpowers #457).
+
+**Open follow-up:** the wheels-first north star for `pymem3dg` (remove the source
+build entirely).
 
 ## Immediate instances already fixed (viva-showcase)
 
