@@ -1,0 +1,167 @@
+name: Publish investigation reports (reusable)
+
+# REUSABLE report-publish job, called by every scaffolded workspace's thin
+# `.github/workflows/publish-reports.yml` stub via:
+#
+#   jobs:
+#     publish:
+#       uses: vivarium-collective/viva-template/.github/workflows/publish-reports-reusable.yml@v1
+#       secrets: inherit
+#       permissions:
+#         contents: write
+#
+# Regenerate every investigation's self-contained HTML report and publish it to
+# the gh-pages branch at investigations/<slug>.html. The report is built by the
+# vivarium-workbench SPA CLIENT-SIDE, so we serve the dashboard headlessly and
+# drive its "Generate report" button via Playwright
+# (scripts/publish_investigation_reports.py). All repo-specific bits are derived
+# from the GitHub repo at run time, so there is nothing to edit per workspace.
+# Moving this into a reusable workflow lets publish-logic changes reach every
+# workspace on a `v1` tag move, with NO per-repo re-stamp / sync PR.
+#
+# WHY THIS REUSABLE EXISTS (the two failure modes it fixes fleet-wide):
+#   1. `uv: command not found` (exit 127). Some workspaces carried an "Ensure the
+#      publish CLI is current" step in a `# >>> workspace-local >>>` block that an
+#      older sync spliced ABOVE the `Install uv` (setup-uv) step, so `uv` ran
+#      before it was installed. A reusable workflow has no inline steps downstream
+#      to mis-order, so this class of bug cannot recur.
+#   2. `vivarium-workbench CLI not found`. Workspaces WITHOUT that step relied on
+#      `uv sync` installing their PINNED workbench, which is frequently far behind
+#      and lacks the current publish CLI, so report generation failed. This
+#      reusable bakes the "Ensure the publish CLI is current" step in (below), in
+#      the CORRECT position — after uv + deps are installed — so every workspace
+#      publishes against the current workbench.
+#
+# DEPLOY job (post-merge to main), NOT a PR gate — a failure here never blocks a
+# merge. It only ever writes investigations/*.html + the landing index on
+# gh-pages.
+#
+# One-time setup: Settings → Pages → Source = gh-pages (the publish-dashboard
+# workflow creates the branch on its first run).
+
+on:
+  workflow_call:
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write   # push to the gh-pages branch (must be granted by the caller too)
+    # Force UTF-8 so file reads don't fall back to the runner's ASCII locale.
+    # Without this, rendering/notebook-export of any investigation whose content
+    # contains non-ASCII bytes (e.g. an em-dash, 0xe2) raises UnicodeDecodeError
+    # and the report HTML is silently dropped from the bundle. Mirrors the
+    # read-only workbench reusable.
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Workspaces commonly vendor ecosystem deps as git submodules under
+          # external/ and declare them as editable path deps in pyproject
+          # ([tool.uv.sources] … { path = "external/<pkg>", editable = true }).
+          # Without this, the submodule dir is empty, so `uv sync` fails with
+          # "Failed to generate package metadata for <pkg>==0.0.0". A repo with
+          # no submodules treats this as a harmless no-op.
+          submodules: recursive
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12.9
+
+      - name: Install dependencies (incl. vivarium-workbench)
+        run: uv sync --extra dev || uv sync
+
+      - name: Ensure the publish CLI is current (latest vivarium-workbench main)
+        # LOAD-BEARING. `uv sync` above installs whatever vivarium-workbench the
+        # workspace has PINNED, which is frequently far behind. The report
+        # generator serves the dashboard, so a stale pin boots a stale dashboard
+        # that fails against the current ecosystem — e.g. an old workbench
+        # importing `workspace_catalog` from `viva_superpowers` after it moved to
+        # `discovery_engine` (the import is gone, the dashboard never becomes
+        # healthy, every report fails), or a pin that predates the current publish
+        # CLI (`vivarium-workbench CLI not found`). Re-install the current
+        # workbench on top. The generator below runs inside the ACTIVATED venv
+        # (not `uv run`, which re-syncs to uv.lock and would undo this install).
+        # --refresh-package: setup-uv caches uv's git clone of @main, so a stale
+        #   cached clone would re-pin an old workbench; this re-fetches it.
+        # --reinstall-package: re-stage its console scripts + baked assets.
+        run: uv pip install --refresh-package vivarium-workbench --reinstall-package vivarium-workbench "vivarium-workbench @ git+https://github.com/vivarium-collective/vivarium-workbench.git@main"
+
+      - name: Install Playwright + Chromium
+        run: |
+          uv pip install playwright
+          uv run playwright install --with-deps chromium
+
+      - name: Generate investigation reports
+        id: gen
+        # Serves the dashboard, drives each investigation's report export
+        # headlessly, writes reports/published/investigations/<slug>.html.
+        # Keep going on a per-report failure so good reports still publish.
+        # Run inside the activated venv so the dashboard/CLI are on PATH.
+        run: |
+          set +e
+          source .venv/bin/activate
+          python scripts/publish_investigation_reports.py \
+            --workspace . --out reports/published
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Publish generated reports to gh-pages
+        # Surgical: copy ONLY the freshly-generated reports onto gh-pages via a
+        # worktree (bootstrapping the branch on first publish). Never deletes —
+        # a report that failed to regenerate keeps its previous published copy.
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          generated=(reports/published/investigations/*.html)
+          if [ ${#generated[@]} -eq 0 ]; then
+            echo "no reports were generated; nothing to publish"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch origin gh-pages
+            git worktree add /tmp/ghp gh-pages
+          else
+            echo "gh-pages does not exist yet — bootstrapping it"
+            git worktree add --detach /tmp/ghp
+            ( cd /tmp/ghp && git checkout --orphan gh-pages && git rm -rf . >/dev/null 2>&1 || true )
+          fi
+          mkdir -p /tmp/ghp/investigations
+          cp reports/published/investigations/*.html /tmp/ghp/investigations/
+          touch /tmp/ghp/.nojekyll
+          # Seed a landing page if gh-pages has none, then regenerate its
+          # investigation list between the auto-investigations markers.
+          if [ ! -f /tmp/ghp/index.html ]; then
+            cp scripts/gh-pages-landing.html /tmp/ghp/index.html
+          fi
+          if [ -f reports/published/investigations_index.html ]; then
+            python3 scripts/inject_index_fragment.py \
+              reports/published/investigations_index.html /tmp/ghp/index.html
+          fi
+          cd /tmp/ghp
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no report content changed; skipping commit"
+          else
+            git commit -m "gh-pages: republish investigation reports + landing list (automated, ${GITHUB_SHA::7})"
+            git push origin gh-pages
+            echo "published $(ls investigations/*.html | wc -l) investigation report(s)"
+          fi
+
+      - name: Fail if any report failed to generate
+        run: |
+          code="${{ steps.gen.outputs.exit_code }}"
+          if [ "$code" != "0" ]; then
+            echo "::error::one or more investigation reports failed to generate (publish_investigation_reports.py exit $code)"
+            exit 1
+          fi

@@ -150,6 +150,12 @@ PRESTUB_HASHES = {
         "9868322cd94ebfd884121d0074c344cbbc121c3e3e921de1a59c164286e1fc8e",
     "publish-dashboard.yml":
         "c6bc57e437000194a5ac4d6799d3f548bca35bc810ff0424b85063df84a48ab6",
+    # Last pre-stub publish-reports.yml body (full inline report-publish job),
+    # before it became an @v1 caller stub for publish-reports-reusable.yml.
+    # Older standard bodies are also covered via _known_template_hashes (which
+    # pulls every historical canonical hash of the template from git).
+    "publish-reports.yml":
+        "d28086e7b7388f7455c16124d97449e726bec3d8b19387c5cc3712d9d3861f2f",
 }
 
 

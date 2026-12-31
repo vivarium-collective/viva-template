@@ -90,7 +90,8 @@ def test_migration_result_is_never_written_by_open_pr():
 
 def test_real_template_stubs_are_detected_as_reusable():
     """Integration: the shipped CI + publish templates are reusable-caller stubs."""
-    for name in ("workspace-ci.yml.j2", "publish-dashboard.yml"):
+    for name in ("workspace-ci.yml.j2", "publish-dashboard.yml",
+                 "publish-reports.yml"):
         body = sync.checker.strip_provenance_block(
             (TEMPLATE_WORKFLOWS / name).read_text())
         assert sync._is_reusable_stub(body) is True, (
